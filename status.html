@@ -140,7 +140,6 @@
 
 <script>
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDLfP46PMA2nZ0pRDEf71ECtzWyueyawidd6hEC_HKmClEIBJf_mo2HkhOdzKwq--V5Q/exec';
-const MACHINES = ['Konica 1', 'Konica 2', 'CVS 1'];
 
 // 顯示使用者輸入的文字前先轉換，避免被當成網頁程式碼執行
 function escapeHtml(value) {
@@ -171,7 +170,7 @@ async function loadStatus() {
     let availableCount = 0;
     let html = '';
 
-    MACHINES.forEach(m => {
+    (data.machineList || Object.keys(machines)).forEach(m => {
       const info = machines[m];
       if (info && info.status === '借出中') {
         borrowedCount++;
@@ -182,7 +181,7 @@ async function loadStatus() {
         html += `
           <div class="card">
             <div class="card-header">
-              <div class="machine-name">${m}</div>
+              <div class="machine-name">${escapeHtml(m)}</div>
               <span class="badge badge-borrowed">借出中</span>
             </div>
             <div class="card-detail">
@@ -196,7 +195,7 @@ async function loadStatus() {
         html += `
           <div class="card">
             <div class="card-header">
-              <div class="machine-name">${m}</div>
+              <div class="machine-name">${escapeHtml(m)}</div>
               <span class="badge badge-available">可借用</span>
             </div>
             <div class="card-available-note">地點：血管檢查室</div>

@@ -235,12 +235,6 @@
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDLfP46PMA2nZ0pRDEf71ECtzWyueyawidd6hEC_HKmClEIBJf_mo2HkhOdzKwq--V5Q/exec';
 
 
-const MACHINES = [
-  'Konica 1',
-  'Konica 2',
-  'CVS 1',
-];
-
 const LOCATIONS = [
   'OPD',
   'Cathroom',
@@ -290,26 +284,6 @@ if (mode !== 'borrow' && mode !== 'return') {
   throw new Error('invalid mode');
 }
 
-// ============================================================
-// LIFF 初始化（自動抓取 LINE 名稱）
-// ============================================================
-async function initLiff() {
-  try {
-    await liff.init({ liffId: LIFF_ID[mode] });
-    if (liff.isLoggedIn()) {
-      const profile = await liff.getProfile();
-      const nameInput = document.getElementById('borrowerName') || document.getElementById('returnerName');
-      if (nameInput && !nameInput.value) {
-        nameInput.value = profile.displayName;
-      }
-    } else {
-      liff.login();
-    }
-  } catch(e) {
-    console.log('LIFF 初始化失敗，使用一般模式：', e.message);
-  }
-}
-
 // 初始化頁面
 if (mode === 'borrow') {
   document.getElementById('modeBadge').textContent = '借用登記';
@@ -318,7 +292,6 @@ if (mode === 'borrow') {
   document.getElementById('pageSubtitle').textContent = '請確認機器狀態後填寫借用資訊';
   document.title = '機器借用表單';
   document.getElementById('statusTableCard').style.display = 'block';
-  loadMachineStatus();
 } else {
   document.getElementById('modeBadge').textContent = '歸還登記';
   document.getElementById('modeBadge').className = 'mode-badge return';
@@ -365,14 +338,31 @@ function showSubmitError(message) {
 // ============================================================
 // 機器總表
 // ============================================================
+// 機器名單由後端提供（試算表「機器名單」分頁）。記住上次的名單，下次開啟不用等。
+function savedMachineList() {
+  try { return JSON.parse(localStorage.getItem('machineList')) || []; } catch(e) { return []; }
+}
+
+function updateMachineOptions(list, placeholder = '請選擇機器') {
+  const select = document.getElementById('machineSelect') || document.getElementById('returnMachineSelect');
+  if (!select) return;
+  const selected = select.value;
+  select.innerHTML = `<option value="">${placeholder}</option>` +
+    list.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
+  if (list.includes(selected)) select.value = selected;
+}
+
 async function loadMachineStatus() {
   try {
     const res = await fetch(`${APPS_SCRIPT_URL}?action=status`, {
-      signal: AbortSignal.timeout(6000)
+      signal: AbortSignal.timeout(15000)
     });
     const data = await res.json();
     if (data.ok && data.machines) {
-      renderStatusTable(MACHINES.map(m => {
+      const list = data.machineList || Object.keys(data.machines);
+      try { localStorage.setItem('machineList', JSON.stringify(list)); } catch(e) {}
+      updateMachineOptions(list);
+      renderStatusTable(list.map(m => {
         const info = data.machines[m];
         return info && info.status === '借出中'
           ? { machine: m, status: '借出中', borrowerName: info.actualUser || info.borrowerName, location: info.location }
@@ -384,6 +374,7 @@ async function loadMachineStatus() {
     console.log('載入機器狀態失敗：', e.message);
   }
   // 載入失敗顯示提示
+  if (!savedMachineList().length) updateMachineOptions([], '⚠ 無法載入機器名單，請重新整理');
   document.getElementById('statusTableBody').innerHTML =
     '<div class="loading-row" style="color:#e65100;">⚠ 無法載入狀態，請重新整理</div>';
 }
@@ -392,7 +383,7 @@ function renderStatusTable(rows) {
   document.getElementById('statusTableBody').innerHTML = rows.map(r => `
     <div class="machine-row">
       <div>
-        <div class="machine-name">${r.machine}</div>
+        <div class="machine-name">${escapeHtml(r.machine)}</div>
         ${r.status === '借出中' ? `<div class="machine-info">借用人：${escapeHtml(r.borrowerName)}　地點：${escapeHtml(r.location)}</div>` : ''}
       </div>
       <span class="badge ${r.status === '可借用' ? 'badge-available' : 'badge-borrowed'}">${r.status}</span>
@@ -404,7 +395,6 @@ function renderStatusTable(rows) {
 // 借用表單
 // ============================================================
 function renderBorrowForm() {
-  const machineOptions = MACHINES.map(m => `<option value="${m}">${m}</option>`).join('');
   const locationOptions = LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join('');
   const staffOptions = STAFF.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('formContent').innerHTML = `
@@ -435,8 +425,6 @@ function renderBorrowForm() {
     <div class="field" id="f-machine">
       <label>借用機器 <span class="required">*</span></label>
       <select id="machineSelect">
-        <option value="">請選擇機器</option>
-        ${machineOptions}
       </select>
       <div class="error-msg">請選擇機器</div>
     </div>
@@ -572,14 +560,11 @@ async function submitBorrow() {
 // 歸還表單
 // ============================================================
 function renderReturnForm() {
-  const machineOptions = MACHINES.map(m => `<option value="${m}">${m}</option>`).join('');
   const staffOptions = STAFF.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('formContent').innerHTML = `
     <div class="field" id="f-rmachine">
       <label>歸還機器 <span class="required">*</span></label>
       <select id="returnMachineSelect">
-        <option value="">請選擇機器</option>
-        ${machineOptions}
       </select>
       <div class="error-msg">請選擇機器</div>
     </div>
@@ -691,13 +676,10 @@ async function submitReturn() {
 // 初始化
 if (mode === 'borrow') renderBorrowForm();
 else renderReturnForm();
+const savedList = savedMachineList();
+updateMachineOptions(savedList, savedList.length ? undefined : '載入機器名單中...');
+loadMachineStatus();
 
-
-
-// LIFF 初始化（在表單渲染後執行）
-if (typeof liff !== 'undefined') {
-  initLiff();
-}
 </script>
 </body>
 </html>
