@@ -234,7 +234,6 @@
 // ============================================================
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDLfP46PMA2nZ0pRDEf71ECtzWyueyawidd6hEC_HKmClEIBJf_mo2HkhOdzKwq--V5Q/exec';
 
-
 // ============================================================
 
 const params = new URLSearchParams(window.location.search);
@@ -325,7 +324,7 @@ function showSubmitError(message) {
 // 手機會記住上次的名單，下次開啟不用等。
 const LIST_FIELDS = [
   ['machineSelect',       'machines',  '請選擇機器'],
-  ['returnMachineSelect', 'machines',  '請選擇機器'],
+  ['returnMachineSelect', 'onLoan',    '請選擇機器'],
   ['borrowerName',        'staff',     '請選擇姓名'],
   ['actualUser',          'staff',     '若本人使用請留空'],
   ['returnerName',        'staff',     '請選擇姓名'],
@@ -340,10 +339,10 @@ function updateLists(lists, emptyText) {
   LIST_FIELDS.forEach(([id, key, placeholder]) => {
     const select = document.getElementById(id);
     if (!select) return;
-    const items = lists[key] || [];
+    const items = (lists[key] || []).map(v => typeof v === 'string' ? { value: v, text: v } : v);
     const html = `<option value="">${items.length ? placeholder : emptyText}</option>` +
-      items.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('') +
-      (key === 'machines' ? '' : '<option value="其他">其他（手動輸入）</option>');
+      items.map(v => `<option value="${escapeHtml(v.value)}">${escapeHtml(v.text)}</option>`).join('') +
+      (key === 'machines' || key === 'onLoan' ? '' : '<option value="其他">其他（手動輸入）</option>');
     if (select.dataset.html === html) return; // 沒有變動就不重畫，避免打斷正在選的人
     const selected = select.value;
     select.dataset.html = html;
@@ -362,7 +361,10 @@ async function loadMachineStatus() {
       const list = data.machineList || Object.keys(data.machines);
       const lists = { machines: list, staff: data.staffList, locations: data.locationList };
       try { localStorage.setItem('lists', JSON.stringify(lists)); } catch(e) {}
-      updateLists(lists, '名單是空的');
+      // 歸還時只列出借出中的機器，並附上借用人，避免選錯
+      const onLoan = list.filter(m => data.machines[m]?.status === '借出中')
+        .map(m => ({ value: m, text: `${m}（${data.machines[m].actualUser || data.machines[m].borrowerName}）` }));
+      updateLists({ ...lists, onLoan }, mode === 'return' ? '目前沒有借出中的機器' : '名單是空的');
       renderStatusTable(list.map(m => {
         const info = data.machines[m];
         return info && info.status === '借出中'
@@ -375,7 +377,9 @@ async function loadMachineStatus() {
     console.log('載入機器狀態失敗：', e.message);
   }
   // 載入失敗顯示提示
-  updateLists(savedLists(), '⚠ 無法載入名單，請重新整理');
+  // 查不到誰借走時仍列出所有機器，讓人可以歸還；沒借出的後端會擋下
+  const saved = savedLists();
+  updateLists({ ...saved, onLoan: saved.machines }, '⚠ 無法載入名單，請重新整理');
   document.getElementById('statusTableBody').innerHTML =
     '<div class="loading-row" style="color:#e65100;">⚠ 無法載入狀態，請重新整理</div>';
 }
@@ -539,9 +543,9 @@ async function submitBorrow() {
     <div class="info-box" style="margin-top:20px;text-align:left;">
       ${isTransfer ? '轉借人' : '借用人'}：${escapeHtml(name)}<br>
       ${actualUser ? '實際使用人：' + escapeHtml(actualUser) + '<br>' : ''}
-      機器：${machine}<br>
+      機器：${escapeHtml(machine)}<br>
       地點：${escapeHtml(location)}<br>
-      時間：${formatDateTime(now)}
+      時間：${escapeHtml(result.time || formatDateTime(new Date()))}
     </div>
     <p style="font-size:12px;color:#bbb;margin-top:16px;">歸還時請掃描歸還 QR Code</p>
   `;
@@ -640,6 +644,7 @@ async function submitReturn() {
   if (!result.ok) {
     setSubmitting('returnBtn', false, '確認歸還');
     showSubmitError(result.message || '請再試一次。');
+    loadMachineStatus();
     return;
   }
   const conditionText = condition === 'good' ? '正常'
@@ -653,9 +658,9 @@ async function submitReturn() {
     <p>感謝您歸還，機器狀態已更新</p>
     <div class="info-box" style="margin-top:20px;text-align:left;">
       歸還人：${escapeHtml(name)}<br>
-      機器：${machine}<br>
+      機器：${escapeHtml(machine)}<br>
       機器狀態：${conditionText}<br>
-      時間：${formatDateTime(now)}
+      時間：${escapeHtml(result.time || formatDateTime(new Date()))}
     </div>
   `;
 }
@@ -665,6 +670,16 @@ if (mode === 'borrow') renderBorrowForm();
 else renderReturnForm();
 updateLists(savedLists(), '載入名單中...');
 loadMachineStatus();
+
+// 表單開著一段時間後再回來，更新名單、狀態與顯示的時間
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || isSubmitting || document.getElementById('formCard').style.display === 'none') return;
+  loadMachineStatus();
+  if (mode === 'borrow') {
+    document.getElementById('borrowDate').value = formatDate(new Date());
+    document.getElementById('borrowTime').value = formatTime(new Date());
+  }
+});
 
 </script>
 </body>

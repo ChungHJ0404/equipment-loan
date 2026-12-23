@@ -156,10 +156,12 @@ function formatNow() {
     String(d.getSeconds()).padStart(2,'0');
 }
 
+let lastLoaded = ''; // 上次成功更新的時間
+
 async function loadStatus() {
   try {
     const res = await fetch(APPS_SCRIPT_URL + '?action=status', {
-      signal: AbortSignal.timeout(8000)
+      signal: AbortSignal.timeout(15000)
     });
     const data = await res.json();
 
@@ -206,11 +208,18 @@ async function loadStatus() {
     document.getElementById('machineList').innerHTML = html;
     document.getElementById('countBorrowed').textContent = borrowedCount;
     document.getElementById('countAvailable').textContent = availableCount;
-    document.getElementById('updatedTime').textContent = '最後更新：' + formatNow();
+    lastLoaded = formatNow();
+    document.getElementById('updatedTime').textContent = '最後更新：' + lastLoaded;
+    document.querySelector('.dot').style.background = '';
 
   } catch(e) {
+    document.querySelector('.dot').style.background = '#e53935';
+    if (lastLoaded) { // 保留上次的資料，30 秒後會再試
+      document.getElementById('updatedTime').textContent = '⚠ 更新失敗，目前顯示 ' + lastLoaded + ' 的資料';
+      return;
+    }
     document.getElementById('machineList').innerHTML =
-      '<div class="error-box">⚠ 無法載入資料，請重新整理頁面</div>';
+      '<div class="error-box">⚠ 無法載入資料，30 秒後會自動重試</div>';
     document.getElementById('updatedTime').textContent = '載入失敗';
   }
 }
