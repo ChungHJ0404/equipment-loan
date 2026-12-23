@@ -193,6 +193,8 @@
   .error-msg { color: #e53935; font-size: 12px; margin-top: 4px; display: none; }
   .field.error input, .field.error select { border-color: #e53935; }
   .field.error .error-msg { display: block; }
+  .field.error textarea { border-color: #e53935; }
+  .submit-error { display: none; background: #ffebee; color: #c62828; border-radius: 8px; padding: 10px 12px; margin-top: 12px; font-size: 14px; line-height: 1.6; }
   .timestamp-note { text-align: center; font-size: 11px; color: #bbb; margin-top: 8px; }
   .name-other { margin-top: 8px; display: none; }
 </style>
@@ -263,14 +265,22 @@ const mode = params.get('mode');
 const now = new Date();
 let isSubmitting = false; // 防重複送出
 
-function formatDate(d) { return d.toISOString().slice(0,10); }
+// 顯示使用者輸入的文字前先轉換，避免被當成網頁程式碼執行
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+function formatDate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+}
 function formatTime(d) { return d.toTimeString().slice(0,5); }
 function formatDateTime(d) {
   return `${d.getFullYear()}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')} ${formatTime(d)}`;
 }
 function genLoanId() {
-  return `BRW-${formatDate(now).replace(/-/g,'')}-${Math.floor(Math.random()*9000+1000)}`;
+  const random = Array.from(crypto.getRandomValues(new Uint8Array(4)), b => b.toString(16).padStart(2,'0')).join('');
+  return `BRW-${formatDate(now).replace(/-/g,'')}-${random.toUpperCase()}`;
 }
+const loanId = genLoanId(); // 同一張表單固定使用同一個編號，重送時後端不會重複登記
 
 // 無效連結
 if (mode !== 'borrow' && mode !== 'return') {
@@ -321,6 +331,38 @@ document.getElementById('timestampNote').textContent =
   `掃描時間：${formatDateTime(now)}（系統自動記錄）`;
 
 // ============================================================
+// 送出與結果
+// ============================================================
+async function postToServer(payload) {
+  try {
+    const res = await fetch(APPS_SCRIPT_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(30000),
+    });
+    return await res.json();
+  } catch(e) {
+    console.log('送出失敗：', e.message);
+    return { ok: false, message: '連線不穩，無法確認是否登記成功，請再按一次送出。' };
+  }
+}
+
+function setSubmitting(btnId, busy, label) {
+  isSubmitting = busy;
+  const btn = document.getElementById(btnId);
+  btn.disabled = busy;
+  btn.querySelector('.btn-spinner').style.display = busy ? 'block' : 'none';
+  btn.childNodes[btn.childNodes.length - 1].textContent = ` ${label}`;
+}
+
+function showSubmitError(message) {
+  const el = document.getElementById('submitError');
+  el.textContent = message ? `⚠ ${message}` : '';
+  el.style.display = message ? 'block' : 'none';
+}
+
+// ============================================================
 // 機器總表
 // ============================================================
 async function loadMachineStatus() {
@@ -351,7 +393,7 @@ function renderStatusTable(rows) {
     <div class="machine-row">
       <div>
         <div class="machine-name">${r.machine}</div>
-        ${r.status === '借出中' ? `<div class="machine-info">借用人：${r.borrowerName}　地點：${r.location}</div>` : ''}
+        ${r.status === '借出中' ? `<div class="machine-info">借用人：${escapeHtml(r.borrowerName)}　地點：${escapeHtml(r.location)}</div>` : ''}
       </div>
       <span class="badge ${r.status === '可借用' ? 'badge-available' : 'badge-borrowed'}">${r.status}</span>
     </div>
@@ -378,7 +420,7 @@ function renderBorrowForm() {
       </div>
       <div class="error-msg">請填寫姓名</div>
     </div>
-    <div class="field">
+    <div class="field" id="f-actual">
       <label>實際使用人 <span class="optional">（代借時填寫）</span></label>
       <select id="actualUser" onchange="handleNameChange('actualUser','actualUserOther')">
         <option value="">若本人使用請留空</option>
@@ -388,6 +430,7 @@ function renderBorrowForm() {
       <div class="name-other" id="actualUserOther">
         <input type="text" id="actualUserInput" placeholder="請輸入姓名">
       </div>
+      <div class="error-msg">請填寫實際使用人姓名</div>
     </div>
     <div class="field" id="f-machine">
       <label>借用機器 <span class="required">*</span></label>
@@ -442,6 +485,7 @@ function renderBorrowForm() {
       <div class="btn-spinner"></div>
       確認借用
     </button>
+    <div class="submit-error" id="submitError" role="alert"></div>
   `;
 }
 
@@ -471,9 +515,14 @@ async function submitBorrow() {
   const locationSel = document.getElementById('locationSelect').value;
   const locationOther = document.getElementById('locationOtherInput')?.value.trim() || '';
   const location = locationSel === '其他' ? locationOther : locationSel;
+  const actualSel = document.getElementById('actualUser').value;
+  const actualUser = actualSel === '其他'
+    ? document.getElementById('actualUserInput').value.trim()
+    : actualSel;
+  const actualValid = actualSel !== '其他' || actualUser;
 
   let valid = true;
-  [['f-name', name], ['f-machine', machine], ['f-location', location]].forEach(([id, val]) => {
+  [['f-name', name], ['f-machine', machine], ['f-location', location], ['f-actual', actualValid]].forEach(([id, val]) => {
     const el = document.getElementById(id);
     if (!val) { el.classList.add('error'); valid = false; }
     else el.classList.remove('error');
@@ -481,36 +530,25 @@ async function submitBorrow() {
   if (!valid) return;
 
   // 開始送出
-  isSubmitting = true;
-  const btn = document.getElementById('borrowBtn');
-  btn.disabled = true;
-  btn.querySelector('.btn-spinner').style.display = 'block';
-  btn.childNodes[btn.childNodes.length - 1].textContent = ' 送出中...';
+  showSubmitError('');
+  setSubmitting('borrowBtn', true, '送出中...');
 
   const borrowType = document.querySelector('input[name="borrowType"]:checked')?.value || 'new';
-  const loanId = genLoanId();
-  const actualUser = document.getElementById('actualUser').value.trim();
 
-  try {
-    await fetch(APPS_SCRIPT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: borrowType === 'transfer' ? 'transfer' : 'borrow',
-        loanId,
-        borrowerName: name,
-        actualUser,
-        machine, location,
-        transferLocation: location,
-        returnerName: name,
-        borrowDate: formatDate(now),
-        borrowTime: formatTime(now),
-        note: document.getElementById('borrowNote').value.trim(),
-        scanTimestamp: now.toISOString(),
-      }),
-      mode: 'no-cors',
-    });
-  } catch(e) {}
+  const result = await postToServer({
+    action: borrowType === 'transfer' ? 'transfer' : 'borrow',
+    loanId,
+    borrowerName: name,
+    actualUser,
+    machine, location,
+    note: document.getElementById('borrowNote').value.trim(),
+  });
+  if (!result.ok) {
+    setSubmitting('borrowBtn', false, '確認借用');
+    showSubmitError(result.message || '請再試一次。');
+    loadMachineStatus();
+    return;
+  }
 
   const isTransfer = borrowType === 'transfer';
   document.getElementById('statusTableCard').style.display = 'none';
@@ -520,10 +558,10 @@ async function submitBorrow() {
     <div class="success-icon borrow">${isTransfer ? '🔄' : '✅'}</div>
     <h2>${isTransfer ? '轉借登記成功！' : '借用登記成功！'}</h2>
     <div class="info-box" style="margin-top:20px;text-align:left;">
-      ${isTransfer ? '轉借人' : '借用人'}：${name}<br>
-      ${actualUser ? '實際使用人：' + actualUser + '<br>' : ''}
+      ${isTransfer ? '轉借人' : '借用人'}：${escapeHtml(name)}<br>
+      ${actualUser ? '實際使用人：' + escapeHtml(actualUser) + '<br>' : ''}
       機器：${machine}<br>
-      地點：${location}<br>
+      地點：${escapeHtml(location)}<br>
       時間：${formatDateTime(now)}
     </div>
     <p style="font-size:12px;color:#bbb;margin-top:16px;">歸還時請掃描歸還 QR Code</p>
@@ -571,6 +609,7 @@ function renderReturnForm() {
     <div class="field" id="f-issue-note" style="display:none;">
       <label>問題說明 <span class="required">*</span></label>
       <textarea id="issueNote" placeholder="請描述機器狀況"></textarea>
+      <div class="error-msg">請填寫問題說明</div>
     </div>
     <div class="field">
       <label>備註 <span class="optional">（選填）</span></label>
@@ -585,6 +624,7 @@ function renderReturnForm() {
       <div class="btn-spinner"></div>
       確認歸還
     </button>
+    <div class="submit-error" id="submitError" role="alert"></div>
   `;
 }
 
@@ -610,28 +650,28 @@ async function submitReturn() {
   else document.getElementById('f-rmachine').classList.remove('error');
   if (!name) { document.getElementById('f-rname').classList.add('error'); valid = false; }
   else document.getElementById('f-rname').classList.remove('error');
+  const issueMissing = condition === 'issue' && !issueNote;
+  document.getElementById('f-issue-note').classList.toggle('error', issueMissing);
+  if (issueMissing) valid = false;
   if (!valid) return;
 
   // 開始送出
-  isSubmitting = true;
-  const btn = document.getElementById('returnBtn');
-  btn.disabled = true;
-  btn.querySelector('.btn-spinner').style.display = 'block';
-  btn.childNodes[btn.childNodes.length - 1].textContent = ' 送出中...';
+  showSubmitError('');
+  setSubmitting('returnBtn', true, '送出中...');
 
-  try {
-    await fetch(APPS_SCRIPT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'return',
-        machine, returnerName: name, condition, issueNote,
-        returnNote: document.getElementById('returnNote').value.trim(),
-        returnTimestamp: now.toISOString(),
-      }),
-      mode: 'no-cors',
-    });
-  } catch(e) {}
+  const result = await postToServer({
+    action: 'return',
+    machine, returnerName: name, condition,
+    issueNote: condition === 'issue' ? issueNote : '',
+    returnNote: document.getElementById('returnNote').value.trim(),
+  });
+  if (!result.ok) {
+    setSubmitting('returnBtn', false, '確認歸還');
+    showSubmitError(result.message || '請再試一次。');
+    return;
+  }
+  const conditionText = condition === 'good' ? '正常'
+    : result.notified ? '有問題（已通知群組）' : '有問題（通知沒有送出，請直接告知管理員）';
 
   document.getElementById('formCard').style.display = 'none';
   document.getElementById('successCard').style.display = 'block';
@@ -640,9 +680,9 @@ async function submitReturn() {
     <h2>歸還登記成功！</h2>
     <p>感謝您歸還，機器狀態已更新</p>
     <div class="info-box" style="margin-top:20px;text-align:left;">
-      歸還人：${name}<br>
+      歸還人：${escapeHtml(name)}<br>
       機器：${machine}<br>
-      機器狀態：${condition === 'good' ? '正常' : '有問題（已通知管理員）'}<br>
+      機器狀態：${conditionText}<br>
       時間：${formatDateTime(now)}
     </div>
   `;

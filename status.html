@@ -142,6 +142,11 @@
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDLfP46PMA2nZ0pRDEf71ECtzWyueyawidd6hEC_HKmClEIBJf_mo2HkhOdzKwq--V5Q/exec';
 const MACHINES = ['Konica 1', 'Konica 2', 'CVS 1'];
 
+// 顯示使用者輸入的文字前先轉換，避免被當成網頁程式碼執行
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+}
+
 function formatNow() {
   const d = new Date();
   return d.getFullYear() + '/' +
@@ -181,9 +186,9 @@ async function loadStatus() {
               <span class="badge badge-borrowed">借出中</span>
             </div>
             <div class="card-detail">
-              借用人：<span class="val">${borrower || '－'}</span><br>
-              地點：<span class="val">${info.location || '－'}</span><br>
-              借用時間：<span class="val">${time || '－'}</span>
+              借用人：<span class="val">${escapeHtml(borrower || '－')}</span><br>
+              地點：<span class="val">${escapeHtml(info.location || '－')}</span><br>
+              借用時間：<span class="val">${escapeHtml(time || '－')}</span>
             </div>
           </div>`;
       } else {
