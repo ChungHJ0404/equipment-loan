@@ -235,23 +235,6 @@
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDLfP46PMA2nZ0pRDEf71ECtzWyueyawidd6hEC_HKmClEIBJf_mo2HkhOdzKwq--V5Q/exec';
 
 
-const LOCATIONS = [
-  'OPD',
-  'Cathroom',
-  'OR-21',
-  'OR-22',
-  'OR-45',
-  '放射科',
-  'CVCU',
-  '其他',
-];
-// 人員名單
-const STAFF = [
-  '康銘元', '游茱棱', '吳詠斯', '李修安', '黃暄喬',
-  '劉濟興', '郭家誠', '魏晧智', '蔡忠霖', '王中琦',
-  '何奇恩', '陳佩琳', '陳映晴', '陳冠樺', '林幸儀',
-  '許育綾', '李乙仙', '鍾翔仁', '王睿遠',
-];
 // ============================================================
 
 const params = new URLSearchParams(window.location.search);
@@ -338,18 +321,35 @@ function showSubmitError(message) {
 // ============================================================
 // 機器總表
 // ============================================================
-// 機器名單由後端提供（試算表「機器名單」分頁）。記住上次的名單，下次開啟不用等。
-function savedMachineList() {
-  try { return JSON.parse(localStorage.getItem('machineList')) || []; } catch(e) { return []; }
+// 機器、人員、地點名單都由後端提供（試算表的名單分頁）。
+// 手機會記住上次的名單，下次開啟不用等。
+const LIST_FIELDS = [
+  ['machineSelect',       'machines',  '請選擇機器'],
+  ['returnMachineSelect', 'machines',  '請選擇機器'],
+  ['borrowerName',        'staff',     '請選擇姓名'],
+  ['actualUser',          'staff',     '若本人使用請留空'],
+  ['returnerName',        'staff',     '請選擇姓名'],
+  ['locationSelect',      'locations', '請選擇地點'],
+];
+
+function savedLists() {
+  try { return JSON.parse(localStorage.getItem('lists')) || {}; } catch(e) { return {}; }
 }
 
-function updateMachineOptions(list, placeholder = '請選擇機器') {
-  const select = document.getElementById('machineSelect') || document.getElementById('returnMachineSelect');
-  if (!select) return;
-  const selected = select.value;
-  select.innerHTML = `<option value="">${placeholder}</option>` +
-    list.map(m => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join('');
-  if (list.includes(selected)) select.value = selected;
+function updateLists(lists, emptyText) {
+  LIST_FIELDS.forEach(([id, key, placeholder]) => {
+    const select = document.getElementById(id);
+    if (!select) return;
+    const items = lists[key] || [];
+    const html = `<option value="">${items.length ? placeholder : emptyText}</option>` +
+      items.map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('') +
+      (key === 'machines' ? '' : '<option value="其他">其他（手動輸入）</option>');
+    if (select.dataset.html === html) return; // 沒有變動就不重畫，避免打斷正在選的人
+    const selected = select.value;
+    select.dataset.html = html;
+    select.innerHTML = html;
+    if ([...select.options].some(o => o.value === selected)) select.value = selected;
+  });
 }
 
 async function loadMachineStatus() {
@@ -360,8 +360,9 @@ async function loadMachineStatus() {
     const data = await res.json();
     if (data.ok && data.machines) {
       const list = data.machineList || Object.keys(data.machines);
-      try { localStorage.setItem('machineList', JSON.stringify(list)); } catch(e) {}
-      updateMachineOptions(list);
+      const lists = { machines: list, staff: data.staffList, locations: data.locationList };
+      try { localStorage.setItem('lists', JSON.stringify(lists)); } catch(e) {}
+      updateLists(lists, '名單是空的');
       renderStatusTable(list.map(m => {
         const info = data.machines[m];
         return info && info.status === '借出中'
@@ -374,7 +375,7 @@ async function loadMachineStatus() {
     console.log('載入機器狀態失敗：', e.message);
   }
   // 載入失敗顯示提示
-  if (!savedMachineList().length) updateMachineOptions([], '⚠ 無法載入機器名單，請重新整理');
+  updateLists(savedLists(), '⚠ 無法載入名單，請重新整理');
   document.getElementById('statusTableBody').innerHTML =
     '<div class="loading-row" style="color:#e65100;">⚠ 無法載入狀態，請重新整理</div>';
 }
@@ -395,15 +396,10 @@ function renderStatusTable(rows) {
 // 借用表單
 // ============================================================
 function renderBorrowForm() {
-  const locationOptions = LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join('');
-  const staffOptions = STAFF.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('formContent').innerHTML = `
     <div class="field" id="f-name">
       <label>借用人姓名 <span class="required">*</span></label>
       <select id="borrowerName" onchange="handleNameChange('borrowerName','borrowerNameOther')">
-        <option value="">請選擇姓名</option>
-        ${staffOptions}
-        <option value="其他">其他（手動輸入）</option>
       </select>
       <div class="name-other" id="borrowerNameOther">
         <input type="text" id="borrowerNameInput" placeholder="請輸入姓名">
@@ -413,9 +409,6 @@ function renderBorrowForm() {
     <div class="field" id="f-actual">
       <label>實際使用人 <span class="optional">（代借時填寫）</span></label>
       <select id="actualUser" onchange="handleNameChange('actualUser','actualUserOther')">
-        <option value="">若本人使用請留空</option>
-        ${staffOptions}
-        <option value="其他">其他（手動輸入）</option>
       </select>
       <div class="name-other" id="actualUserOther">
         <input type="text" id="actualUserInput" placeholder="請輸入姓名">
@@ -442,8 +435,6 @@ function renderBorrowForm() {
     <div class="field" id="f-location">
       <label>借用地點 <span class="required">*</span></label>
       <select id="locationSelect" onchange="handleLocationChange()">
-        <option value="">請選擇地點</option>
-        ${locationOptions}
       </select>
       <div class="location-other" id="locationOther">
         <input type="text" id="locationOtherInput" placeholder="請輸入地點名稱">
@@ -560,7 +551,6 @@ async function submitBorrow() {
 // 歸還表單
 // ============================================================
 function renderReturnForm() {
-  const staffOptions = STAFF.map(s => `<option value="${s}">${s}</option>`).join('');
   document.getElementById('formContent').innerHTML = `
     <div class="field" id="f-rmachine">
       <label>歸還機器 <span class="required">*</span></label>
@@ -571,9 +561,6 @@ function renderReturnForm() {
     <div class="field" id="f-rname">
       <label>歸還人姓名 <span class="required">*</span></label>
       <select id="returnerName" onchange="handleNameChange('returnerName','returnerNameOther')">
-        <option value="">請選擇姓名</option>
-        ${staffOptions}
-        <option value="其他">其他（手動輸入）</option>
       </select>
       <div class="name-other" id="returnerNameOther">
         <input type="text" id="returnerNameInput" placeholder="請輸入姓名">
@@ -676,8 +663,7 @@ async function submitReturn() {
 // 初始化
 if (mode === 'borrow') renderBorrowForm();
 else renderReturnForm();
-const savedList = savedMachineList();
-updateMachineOptions(savedList, savedList.length ? undefined : '載入機器名單中...');
+updateLists(savedLists(), '載入名單中...');
 loadMachineStatus();
 
 </script>
