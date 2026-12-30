@@ -63,6 +63,7 @@
   }
   .badge-available { background: #e8f5e9; color: #2e7d32; }
   .badge-borrowed { background: #fff3e0; color: #e65100; }
+  .badge-repair { background: #ffebee; color: #c62828; }
 
   /* 載入動畫 */
   .loading-row {
@@ -107,16 +108,25 @@
     padding: 11px 14px;
     border: 1.5px solid #e0e0e0;
     border-radius: 10px;
-    font-size: 15px;
+    font-size: 16px; /* 小於 16px 時，iPhone 點選欄位會自動放大畫面 */
     font-family: inherit;
     color: #1a1a1a;
-    background: #fafafa;
+    background-color: #fafafa;
     transition: border-color 0.2s;
+    -webkit-appearance: none;
     appearance: none;
   }
+  .field select {
+    padding-right: 38px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1 1.5l5 5 5-5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 14px center;
+  }
+  .date-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .date-row input { color: #888; padding-left: 10px; padding-right: 10px; }
   .field input:focus,
   .field select:focus,
-  .field textarea:focus { outline: none; border-color: #4caf50; background: #fff; }
+  .field textarea:focus { outline: none; border-color: #4caf50; background-color: #fff; }
   .field textarea { resize: vertical; min-height: 80px; }
   .location-other { margin-top: 8px; display: none; }
   .radio-group { display: flex; gap: 12px; }
@@ -241,6 +251,13 @@ const mode = params.get('mode');
 const now = new Date();
 let isSubmitting = false; // 防重複送出
 
+// 逾時就中斷連線。不用 AbortSignal.timeout，因為舊手機（iOS 15 以前）不支援
+function timeoutSignal(ms) {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
+
 // 顯示使用者輸入的文字前先轉換，避免被當成網頁程式碼執行
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -294,12 +311,12 @@ async function postToServer(payload) {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(30000),
+      signal: timeoutSignal(30000),
     });
     return await res.json();
   } catch(e) {
     console.log('送出失敗：', e.message);
-    return { ok: false, message: '連線不穩，無法確認是否登記成功，請再按一次送出。' };
+    return { ok: false, unsure: true, message: '連線不穩，無法確認是否登記成功，請再按一次送出。' };
   }
 }
 
@@ -315,6 +332,13 @@ function showSubmitError(message) {
   const el = document.getElementById('submitError');
   el.textContent = message ? `⚠ ${message}` : '';
   el.style.display = message ? 'block' : 'none';
+}
+
+// 有必填欄位沒填：在按鈕旁說明缺哪些，並捲到第一個沒填的欄位
+function showMissing(fieldIds) {
+  const names = fieldIds.map(id => document.querySelector(`#${id} label`).firstChild.textContent.trim());
+  showSubmitError(`還沒填：${names.join('、')}`);
+  document.getElementById(fieldIds[0]).scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 // ============================================================
@@ -351,27 +375,32 @@ function updateLists(lists, emptyText) {
   });
 }
 
+let currentMachines = {}; // 最近一次查到的各機器狀態
+
+// 成功時回傳各機器狀態，查不到時回傳 null
 async function loadMachineStatus() {
   try {
     const res = await fetch(`${APPS_SCRIPT_URL}?action=status`, {
-      signal: AbortSignal.timeout(15000)
+      signal: timeoutSignal(15000)
     });
     const data = await res.json();
     if (data.ok && data.machines) {
+      currentMachines = data.machines;
       const list = data.machineList || Object.keys(data.machines);
       const lists = { machines: list, staff: data.staffList, locations: data.locationList };
       try { localStorage.setItem('lists', JSON.stringify(lists)); } catch(e) {}
       // 歸還時只列出借出中的機器，並附上借用人，避免選錯
       const onLoan = list.filter(m => data.machines[m]?.status === '借出中')
         .map(m => ({ value: m, text: `${m}（${data.machines[m].actualUser || data.machines[m].borrowerName}）` }));
-      updateLists({ ...lists, onLoan }, mode === 'return' ? '目前沒有借出中的機器' : '名單是空的');
+      const machines = list.map(m => data.machines[m]?.status === '維修中' ? { value: m, text: `${m}（維修中）` } : m);
+      updateLists({ ...lists, machines, onLoan }, mode === 'return' ? '目前沒有借出中的機器' : '名單是空的');
       renderStatusTable(list.map(m => {
         const info = data.machines[m];
         return info && info.status === '借出中'
           ? { machine: m, status: '借出中', borrowerName: info.actualUser || info.borrowerName, location: info.location }
-          : { machine: m, status: '可借用' };
+          : { machine: m, status: info?.status === '維修中' ? '維修中' : '可借用' };
       }));
-      return;
+      return data.machines;
     }
   } catch(e) {
     console.log('載入機器狀態失敗：', e.message);
@@ -382,7 +411,10 @@ async function loadMachineStatus() {
   updateLists({ ...saved, onLoan: saved.machines }, '⚠ 無法載入名單，請重新整理');
   document.getElementById('statusTableBody').innerHTML =
     '<div class="loading-row" style="color:#e65100;">⚠ 無法載入狀態，請重新整理</div>';
+  return null;
 }
+
+const BADGE_CLASS = { '可借用': 'badge-available', '借出中': 'badge-borrowed', '維修中': 'badge-repair' };
 
 function renderStatusTable(rows) {
   document.getElementById('statusTableBody').innerHTML = rows.map(r => `
@@ -391,7 +423,7 @@ function renderStatusTable(rows) {
         <div class="machine-name">${escapeHtml(r.machine)}</div>
         ${r.status === '借出中' ? `<div class="machine-info">借用人：${escapeHtml(r.borrowerName)}　地點：${escapeHtml(r.location)}</div>` : ''}
       </div>
-      <span class="badge ${r.status === '可借用' ? 'badge-available' : 'badge-borrowed'}">${r.status}</span>
+      <span class="badge ${BADGE_CLASS[r.status]}">${r.status}</span>
     </div>
   `).join('');
 }
@@ -445,14 +477,14 @@ function renderBorrowForm() {
       </div>
       <div class="error-msg">請選擇或填寫地點</div>
     </div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;">
+    <div class="date-row">
       <div class="field">
         <label>借用日期</label>
-        <input type="date" id="borrowDate" value="${formatDate(now)}" readonly style="color:#888;">
+        <input type="text" id="borrowDate" value="${formatDate(now)}" readonly>
       </div>
       <div class="field">
         <label>借用時間</label>
-        <input type="time" id="borrowTime" value="${formatTime(now)}" readonly style="color:#888;">
+        <input type="text" id="borrowTime" value="${formatTime(now)}" readonly>
       </div>
     </div>
     <div class="field">
@@ -504,13 +536,12 @@ async function submitBorrow() {
     : actualSel;
   const actualValid = actualSel !== '其他' || actualUser;
 
-  let valid = true;
-  [['f-name', name], ['f-machine', machine], ['f-location', location], ['f-actual', actualValid]].forEach(([id, val]) => {
-    const el = document.getElementById(id);
-    if (!val) { el.classList.add('error'); valid = false; }
-    else el.classList.remove('error');
+  const missing = [];
+  [['f-name', name], ['f-actual', actualValid], ['f-machine', machine], ['f-location', location]].forEach(([id, val]) => {
+    document.getElementById(id).classList.toggle('error', !val);
+    if (!val) missing.push(id);
   });
-  if (!valid) return;
+  if (missing.length) return showMissing(missing);
 
   // 開始送出
   showSubmitError('');
@@ -610,6 +641,8 @@ function selectCondition(val) {
   document.getElementById('f-issue-note').style.display = val === 'issue' ? 'block' : 'none';
 }
 
+let unsureReturn = ''; // 送出後連線中斷、不確定有沒有登記成功的機器
+
 async function submitReturn() {
   if (isSubmitting) return; // 防重複送出
 
@@ -621,34 +654,47 @@ async function submitReturn() {
   const condition = document.querySelector('input[name="condition"]:checked')?.value || 'good';
   const issueNote = document.getElementById('issueNote')?.value.trim() || '';
 
-  let valid = true;
-  if (!machine) { document.getElementById('f-rmachine').classList.add('error'); valid = false; }
-  else document.getElementById('f-rmachine').classList.remove('error');
-  if (!name) { document.getElementById('f-rname').classList.add('error'); valid = false; }
-  else document.getElementById('f-rname').classList.remove('error');
-  const issueMissing = condition === 'issue' && !issueNote;
-  document.getElementById('f-issue-note').classList.toggle('error', issueMissing);
-  if (issueMissing) valid = false;
-  if (!valid) return;
+  const missing = [];
+  [['f-rmachine', machine], ['f-rname', name], ['f-issue-note', condition === 'good' || issueNote]].forEach(([id, val]) => {
+    document.getElementById(id).classList.toggle('error', !val);
+    if (!val) missing.push(id);
+  });
+  if (missing.length) return showMissing(missing);
 
   // 開始送出
   showSubmitError('');
   setSubmitting('returnBtn', true, '送出中...');
 
-  const result = await postToServer({
+  const loanBefore = JSON.stringify(currentMachines[machine]);
+  let result = await postToServer({
     action: 'return',
     machine, returnerName: name, condition,
     issueNote: condition === 'issue' ? issueNote : '',
     returnNote: document.getElementById('returnNote').value.trim(),
   });
   if (!result.ok) {
-    setSubmitting('returnBtn', false, '確認歸還');
-    showSubmitError(result.message || '請再試一次。');
-    loadMachineStatus();
-    return;
+    if (result.unsure) unsureReturn = machine;
+    const machines = await loadMachineStatus();
+    // 連線中斷時可能其實已經登記，所以查一次實際狀態再決定
+    const recheck = unsureReturn === machine && machines;
+    if (recheck && machines[machine]?.status !== '借出中') {
+      result = { ok: true, unsure: true };
+    } else {
+      let message = result.message || '請再試一次。';
+      if (recheck && loanBefore && JSON.stringify(machines[machine]) !== loanBefore) {
+        const user = machines[machine].actualUser || machines[machine].borrowerName;
+        message = `${machine} 現在由 ${user} 借用中，剛才的歸還不用再送一次。`;
+        document.getElementById('returnMachineSelect').value = '';
+      }
+      setSubmitting('returnBtn', false, '確認歸還');
+      showSubmitError(message);
+      return;
+    }
   }
   const conditionText = condition === 'good' ? '正常'
-    : result.notified ? '有問題（已通知群組）' : '有問題（通知沒有送出，請直接告知管理員）';
+    : result.notified ? '有問題（已通知群組）'
+    : result.unsure ? '有問題（不確定通知是否送出，請直接告知管理員）'
+    : '有問題（通知沒有送出，請直接告知管理員）';
 
   document.getElementById('formCard').style.display = 'none';
   document.getElementById('successCard').style.display = 'block';

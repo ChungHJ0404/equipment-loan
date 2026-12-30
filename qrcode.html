@@ -150,8 +150,7 @@ function generate() {
 }
 
 // 自動偵測當前網域
-const currentBase = window.location.origin + window.location.pathname.replace('qrcode.html','form.html');
-document.getElementById('baseUrl').value = currentBase;
+document.getElementById('baseUrl').value = new URL('form.html', window.location.href).href;
 generate();
 </script>
 </body>

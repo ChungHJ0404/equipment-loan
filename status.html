@@ -56,6 +56,7 @@
   }
   .badge-available { background: #e8f5e9; color: #2e7d32; }
   .badge-borrowed { background: #fff3e0; color: #e65100; }
+  .badge-repair { background: #ffebee; color: #c62828; }
   .card-detail { font-size: 14px; color: #555; line-height: 1.9; }
   .card-detail .val { color: #1a1a1a; font-weight: 500; }
   .card-available-note { font-size: 14px; color: #999; }
@@ -90,7 +91,7 @@
   }
   .summary {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
     gap: 10px;
     margin-bottom: 20px;
   }
@@ -105,6 +106,7 @@
   .metric-value { font-size: 26px; font-weight: 700; }
   .metric-value.borrowed { color: #e65100; }
   .metric-value.available { color: #2e7d32; }
+  .metric-value.repair { color: #c62828; }
 </style>
 </head>
 <body>
@@ -126,6 +128,10 @@
       <div class="metric-label">可借用</div>
       <div class="metric-value available" id="countAvailable">-</div>
     </div>
+    <div class="metric" id="repairMetric" style="display:none;">
+      <div class="metric-label">維修中</div>
+      <div class="metric-value repair" id="countRepair">-</div>
+    </div>
   </div>
 
   <div id="machineList">
@@ -140,6 +146,13 @@
 
 <script>
 const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyDLfP46PMA2nZ0pRDEf71ECtzWyueyawidd6hEC_HKmClEIBJf_mo2HkhOdzKwq--V5Q/exec';
+
+// 逾時就中斷連線。不用 AbortSignal.timeout，因為舊手機（iOS 15 以前）不支援
+function timeoutSignal(ms) {
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(), ms);
+  return controller.signal;
+}
 
 // 顯示使用者輸入的文字前先轉換，避免被當成網頁程式碼執行
 function escapeHtml(value) {
@@ -161,7 +174,7 @@ let lastLoaded = ''; // 上次成功更新的時間
 async function loadStatus() {
   try {
     const res = await fetch(APPS_SCRIPT_URL + '?action=status', {
-      signal: AbortSignal.timeout(15000)
+      signal: timeoutSignal(15000)
     });
     const data = await res.json();
 
@@ -170,6 +183,7 @@ async function loadStatus() {
     const machines = data.machines || {};
     let borrowedCount = 0;
     let availableCount = 0;
+    let repairCount = 0;
     let html = '';
 
     (data.machineList || Object.keys(machines)).forEach(m => {
@@ -179,7 +193,8 @@ async function loadStatus() {
         const borrower = info.actualUser
           ? info.actualUser + '（代借：' + info.borrowerName + '）'
           : info.borrowerName;
-        const time = info.borrowTime instanceof Object ? '' : String(info.borrowTime).slice(0,5);
+        const date = String(info.borrowDate || '').slice(5).replace('-', '/'); // 2026-12-29 → 12/29
+        const time = `${date} ${String(info.borrowTime || '').slice(0,5)}`.trim();
         html += `
           <div class="card">
             <div class="card-header">
@@ -191,6 +206,16 @@ async function loadStatus() {
               地點：<span class="val">${escapeHtml(info.location || '－')}</span><br>
               借用時間：<span class="val">${escapeHtml(time || '－')}</span>
             </div>
+          </div>`;
+      } else if (info && info.status === '維修中') {
+        repairCount++;
+        html += `
+          <div class="card">
+            <div class="card-header">
+              <div class="machine-name">${escapeHtml(m)}</div>
+              <span class="badge badge-repair">維修中</span>
+            </div>
+            <div class="card-available-note">暫停借用</div>
           </div>`;
       } else {
         availableCount++;
@@ -208,6 +233,8 @@ async function loadStatus() {
     document.getElementById('machineList').innerHTML = html;
     document.getElementById('countBorrowed').textContent = borrowedCount;
     document.getElementById('countAvailable').textContent = availableCount;
+    document.getElementById('countRepair').textContent = repairCount;
+    document.getElementById('repairMetric').style.display = repairCount ? '' : 'none';
     lastLoaded = formatNow();
     document.getElementById('updatedTime').textContent = '最後更新：' + lastLoaded;
     document.querySelector('.dot').style.background = '';
