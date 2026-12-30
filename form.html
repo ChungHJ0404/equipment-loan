@@ -400,6 +400,7 @@ async function loadMachineStatus() {
           ? { machine: m, status: '借出中', borrowerName: info.actualUser || info.borrowerName, location: info.location }
           : { machine: m, status: info?.status === '維修中' ? '維修中' : '可借用' };
       }));
+      syncPickedLoan();
       return data.machines;
     }
   } catch(e) {
@@ -589,9 +590,10 @@ function renderReturnForm() {
   document.getElementById('formContent').innerHTML = `
     <div class="field" id="f-rmachine">
       <label>歸還機器 <span class="required">*</span></label>
-      <select id="returnMachineSelect">
+      <select id="returnMachineSelect" onchange="pickLoan()">
       </select>
       <div class="error-msg">請選擇機器</div>
+      <div class="info-box" id="pickedLoanInfo" style="display:none;"></div>
     </div>
     <div class="field" id="f-rname">
       <label>歸還人姓名 <span class="required">*</span></label>
@@ -641,7 +643,52 @@ function selectCondition(val) {
   document.getElementById('f-issue-note').style.display = val === 'issue' ? 'block' : 'none';
 }
 
-let unsureReturn = ''; // 送出後連線中斷、不確定有沒有登記成功的機器
+// 選機器時記住是哪一筆借用，送出時一起核對，避免還到別人後來借的那一筆
+let pickedLoan = null;
+
+function pickLoan() {
+  const machine = document.getElementById('returnMachineSelect').value;
+  pickedLoan = machine ? { machine, info: currentMachines[machine] } : null;
+  showPickedLoan();
+}
+
+function showPickedLoan(notice) {
+  const info = pickedLoan?.info;
+  const el = document.getElementById('pickedLoanInfo');
+  if (info?.status === '借出中') {
+    const user = info.actualUser ? `${info.actualUser}（代借：${info.borrowerName}）` : info.borrowerName;
+    const date = String(info.borrowDate || '').slice(5).replace('-', '/'); // 2026-12-29 → 12/29
+    el.innerHTML = `借用人：${escapeHtml(user)}<br>地點：${escapeHtml(info.location)}<br>借用時間：${escapeHtml(`${date} ${info.borrowTime || ''}`.trim())}`;
+  } else {
+    el.textContent = notice || '';
+  }
+  el.style.display = el.textContent ? 'block' : 'none';
+}
+
+function isSameLoan(a, b) {
+  if (a?.status !== '借出中' || b?.status !== '借出中') return false;
+  if (a.loanId && b.loanId) return a.loanId === b.loanId;
+  return a.borrowerName === b.borrowerName && a.borrowTime === b.borrowTime;
+}
+
+// 更新狀態後，選好的那筆借用若已結束就清掉選擇，請使用者重新確認
+function syncPickedLoan() {
+  if (mode !== 'return' || isSubmitting || !pickedLoan) return;
+  const { machine, info } = pickedLoan;
+  const latest = currentMachines[machine];
+  if (latest?.status === '借出中' && (!info || isSameLoan(info, latest))) {
+    pickedLoan.info = latest;
+    showPickedLoan();
+    return;
+  }
+  pickedLoan = null;
+  document.getElementById('returnMachineSelect').value = '';
+  showPickedLoan(latest?.status === '借出中'
+    ? `${machine} 已經換人借用，請重新選擇並確認借用人。`
+    : `${machine} 已經歸還了，不用再送一次。`);
+}
+
+let unsureReturn = null; // 送出後連線中斷、不確定有沒有登記成功的那筆借用
 
 async function submitReturn() {
   if (isSubmitting) return; // 防重複送出
@@ -665,29 +712,30 @@ async function submitReturn() {
   showSubmitError('');
   setSubmitting('returnBtn', true, '送出中...');
 
-  const loanBefore = JSON.stringify(currentMachines[machine]);
+  const loan = pickedLoan;
   let result = await postToServer({
     action: 'return',
-    machine, returnerName: name, condition,
+    machine, loanId: loan?.info?.loanId || '',
+    returnerName: name, condition,
     issueNote: condition === 'issue' ? issueNote : '',
     returnNote: document.getElementById('returnNote').value.trim(),
   });
   if (!result.ok) {
-    if (result.unsure) unsureReturn = machine;
+    if (result.unsure) unsureReturn = loan;
     const machines = await loadMachineStatus();
     // 連線中斷時可能其實已經登記，所以查一次實際狀態再決定
-    const recheck = unsureReturn === machine && machines;
+    const recheck = loan && unsureReturn === loan && machines;
     if (recheck && machines[machine]?.status !== '借出中') {
       result = { ok: true, unsure: true };
     } else {
       let message = result.message || '請再試一次。';
-      if (recheck && loanBefore && JSON.stringify(machines[machine]) !== loanBefore) {
+      if (recheck && loan?.info && !isSameLoan(loan.info, machines[machine])) {
         const user = machines[machine].actualUser || machines[machine].borrowerName;
         message = `${machine} 現在由 ${user} 借用中，剛才的歸還不用再送一次。`;
-        document.getElementById('returnMachineSelect').value = '';
       }
       setSubmitting('returnBtn', false, '確認歸還');
       showSubmitError(message);
+      if (machines) syncPickedLoan();
       return;
     }
   }
